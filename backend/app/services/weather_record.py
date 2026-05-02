@@ -9,6 +9,7 @@ from app.database import SessionLocal
 from app.models import Personnel, LocationReport, Vehicle, VehicleTrack, WeatherAlert, WeatherRecord, VehicleWeatherRecord
 from app.services.weather import get_weather, get_forecast, reverse_geocode
 from app.services.monitor import _detect_anomaly, _broadcast_alert
+from app.services.sms import send_sms
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,6 @@ async def _fetch_batch(cities: set[str]) -> tuple[dict[str, dict], dict[str, lis
 
 
 def _query_latest_reports(db: Session, personnel_ids: list[int]) -> dict[int, LocationReport]:
-    """Batch-load latest LocationReport per personnel — avoids N+1."""
     if not personnel_ids:
         return {}
     subq = (
@@ -69,7 +69,6 @@ def _query_latest_reports(db: Session, personnel_ids: list[int]) -> dict[int, Lo
 
 
 def _query_latest_weather_records(db: Session, personnel_ids: list[int]) -> dict[int, WeatherRecord]:
-    """Batch-load latest WeatherRecord per personnel — avoids N+1."""
     if not personnel_ids:
         return {}
     subq = (
@@ -90,6 +89,116 @@ def _query_latest_weather_records(db: Session, personnel_ids: list[int]) -> dict
     return {r.personnel_id: r for r in rows}
 
 
+def _record_weather_snapshots(
+    db: Session,
+    person_city: dict[int, dict],
+    weather_cache: dict[str, dict],
+    forecast_cache: dict[str, list],
+    now: datetime,
+    latest_reports: dict[int, LocationReport],
+) -> int:
+    """Stage A: 仅写入天气快照 — WeatherRecord + 更新 LocationReport.weather_info"""
+    count = 0
+    for pid, info in person_city.items():
+        city = info["city"]
+        live = weather_cache.get(city)
+        if not live:
+            continue
+
+        db.add(WeatherRecord(
+            personnel_id=pid,
+            city=city,
+            live_weather=live,
+            forecast=forecast_cache.get(city, []),
+            fetched_at=now,
+        ))
+        count += 1
+
+        report = latest_reports.get(pid)
+        if report:
+            report.weather_info = live
+            flag_modified(report, "weather_info")
+
+    return count
+
+
+def _record_vehicle_snapshots(
+    db: Session,
+    vehicle_city: dict[int, str],
+    weather_cache: dict[str, dict],
+    forecast_cache: dict[str, list],
+    now: datetime,
+) -> int:
+    count = 0
+    for vid, city in vehicle_city.items():
+        live = weather_cache.get(city)
+        if not live:
+            continue
+        db.add(VehicleWeatherRecord(
+            vehicle_id=vid,
+            city=city,
+            live_weather=live,
+            forecast=forecast_cache.get(city, []),
+            fetched_at=now,
+        ))
+        count += 1
+    return count
+
+
+async def _detect_and_create_alerts(
+    db: Session,
+    person_city: dict[int, dict],
+    existing_weather: dict[int, WeatherRecord],
+    weather_cache: dict[str, dict],
+    latest_reports: dict[int, LocationReport],
+) -> int:
+    """Stage B: 对比最近两次 WeatherRecord → 检测异常 → 创建告警"""
+    count = 0
+    for pid, info in person_city.items():
+        existing = existing_weather.get(pid)
+        if not existing or not existing.live_weather:
+            continue
+
+        city = info["city"]
+        new_live = weather_cache.get(city)
+        if not new_live:
+            continue
+
+        report = latest_reports.get(pid)
+
+        anomaly = _detect_anomaly(existing.live_weather, new_live)
+        if not anomaly:
+            continue
+
+        alert = WeatherAlert(
+            personnel_id=pid,
+            location_report_id=report.id if report else None,
+            level=anomaly["level"],
+            temperature_change=anomaly["temperature_change"],
+            weather_change=anomaly["weather_change"],
+            message=f"[{info['name']}|{city}] {anomaly['message']}",
+        )
+        if info.get("phone") and anomaly["level"] in ("extreme", "severe"):
+            sms_content = f"{info['name']}您好，您所在地区天气发生严重变化，请您做好应对措施，保障出行安全。"
+            try:
+                alert.sent_sms = await send_sms(info["phone"], sms_content)
+            except Exception:
+                logger.warning("SMS 发送失败: %s", info["phone"])
+        db.add(alert)
+        count += 1
+        await _broadcast_alert({
+            "id": alert.id,
+            "personnel_id": alert.personnel_id,
+            "personnel_name": info["name"],
+            "level": alert.level,
+            "temperature_change": alert.temperature_change,
+            "weather_change": alert.weather_change,
+            "message": alert.message,
+        })
+
+    return count
+
+
 async def update_all_weather() -> dict:
     db: Session = SessionLocal()
     try:
@@ -102,7 +211,7 @@ async def update_all_weather() -> dict:
             .subquery()
         )
         latest = (
-            db.query(LocationReport, Personnel.name)
+            db.query(LocationReport, Personnel.name, Personnel.phone)
             .join(Personnel, LocationReport.personnel_id == Personnel.id)
             .join(
                 subq,
@@ -112,10 +221,11 @@ async def update_all_weather() -> dict:
             .all()
         )
         person_city: dict[int, dict] = {}
-        for r, name in latest:
+        for r, name, phone in latest:
             person_city[r.personnel_id] = {
                 "name": name,
                 "city": r.city or "北京",
+                "phone": phone,
             }
 
         vehicle_subq = (
@@ -150,7 +260,6 @@ async def update_all_weather() -> dict:
     if not person_city and not vehicle_positions:
         return {"status": "no_data", "message": "没有人员位置数据和车辆轨迹数据"}
 
-    # Parallel reverse geocode for vehicles
     vehicle_city: dict[int, str] = {}
     all_cities: set[str] = set()
 
@@ -171,10 +280,8 @@ async def update_all_weather() -> dict:
     for info in person_city.values():
         all_cities.add(info["city"])
 
-    # First pass: fetch all cities in parallel
     weather_cache, forecast_cache, failed_cities = await _fetch_batch(all_cities)
 
-    # Retry failed cities
     if failed_cities:
         logger.info("第一批失败 %d 个城市，开始重试: %s", len(failed_cities), failed_cities)
         await asyncio.sleep(2)
@@ -190,73 +297,18 @@ async def update_all_weather() -> dict:
 
     db2: Session = SessionLocal()
     try:
-        # Batch pre-load existing weather records and location reports (avoid N+1)
         pids = list(person_city.keys())
         existing_weather = _query_latest_weather_records(db2, pids)
         latest_reports = _query_latest_reports(db2, pids)
 
-        for pid, info in person_city.items():
-            city = info["city"]
-            live = weather_cache.get(city)
-            forecast = forecast_cache.get(city, [])
+        records_created = _record_weather_snapshots(
+            db2, person_city, weather_cache, forecast_cache, now, latest_reports)
+        vehicle_records = _record_vehicle_snapshots(
+            db2, vehicle_city, weather_cache, forecast_cache, now)
+        db2.flush()
 
-            if not live:
-                continue
-
-            existing = existing_weather.get(pid)
-
-            record = WeatherRecord(
-                personnel_id=pid,
-                city=city,
-                live_weather=live,
-                forecast=forecast,
-                fetched_at=now,
-            )
-            db2.add(record)
-            records_created += 1
-
-            latest_report = latest_reports.get(pid)
-            if latest_report:
-                latest_report.weather_info = live
-                flag_modified(latest_report, "weather_info")
-
-            if existing and existing.live_weather and latest_report:
-                anomaly = _detect_anomaly(existing.live_weather, live)
-                if anomaly:
-                    alert = WeatherAlert(
-                        personnel_id=pid,
-                        location_report_id=latest_report.id if latest_report else None,
-                        level=anomaly["level"],
-                        temperature_change=anomaly["temperature_change"],
-                        weather_change=anomaly["weather_change"],
-                        message=anomaly["message"],
-                    )
-                    db2.add(alert)
-                    alerts_generated += 1
-                    await _broadcast_alert({
-                        "id": alert.id,
-                        "personnel_id": alert.personnel_id,
-                        "personnel_name": info["name"],
-                        "level": alert.level,
-                        "temperature_change": alert.temperature_change,
-                        "weather_change": alert.weather_change,
-                        "message": alert.message,
-                    })
-
-        for vid, city in vehicle_city.items():
-            live = weather_cache.get(city)
-            forecast = forecast_cache.get(city, [])
-            if not live:
-                continue
-
-            db2.add(VehicleWeatherRecord(
-                vehicle_id=vid,
-                city=city,
-                live_weather=live,
-                forecast=forecast,
-                fetched_at=now,
-            ))
-            vehicle_records += 1
+        alerts_generated = await _detect_and_create_alerts(
+            db2, person_city, existing_weather, weather_cache, latest_reports)
 
         db2.commit()
     except Exception:
@@ -275,6 +327,101 @@ async def update_all_weather() -> dict:
         "alerts_generated": alerts_generated,
         "fetched_at": now.isoformat(),
     }
+
+
+async def check_personnel_weather(personnel_id: int) -> dict | None:
+    """单人员天气检查：拉取天气 → 记录快照 → 对比异常 → 告警"""
+    db = SessionLocal()
+    try:
+        personnel = db.query(Personnel).filter(Personnel.id == personnel_id).first()
+        if not personnel:
+            return None
+
+        latest = (
+            db.query(LocationReport)
+            .filter(LocationReport.personnel_id == personnel_id)
+            .order_by(LocationReport.created_at.desc())
+            .first()
+        )
+        if not latest:
+            return None
+
+        city = latest.city or "北京"
+        new_weather = await get_weather(city)
+        if not new_weather:
+            return None
+
+        forecast = None
+        try:
+            forecast = await get_forecast(city)
+        except Exception as e:
+            logger.warning("获取 %s 预报失败: %s", city, e)
+
+        now = datetime.now()
+        db.add(WeatherRecord(
+            personnel_id=personnel_id,
+            city=city,
+            live_weather=new_weather,
+            forecast=forecast or [],
+            fetched_at=now,
+        ))
+        latest.weather_info = new_weather
+        flag_modified(latest, "weather_info")
+        db.flush()
+
+        old_wr = (
+            db.query(WeatherRecord)
+            .filter(WeatherRecord.personnel_id == personnel_id)
+            .order_by(WeatherRecord.fetched_at.desc())
+            .offset(1)
+            .first()
+        )
+
+        if not old_wr or not old_wr.live_weather:
+            db.commit()
+            return None
+
+        anomaly = _detect_anomaly(old_wr.live_weather, new_weather)
+        if not anomaly:
+            db.commit()
+            return None
+
+        alert = WeatherAlert(
+            personnel_id=personnel_id,
+            location_report_id=latest.id,
+            level=anomaly["level"],
+            temperature_change=anomaly["temperature_change"],
+            weather_change=anomaly["weather_change"],
+            message=f"[{personnel.name}|{city}] {anomaly['message']}",
+        )
+
+        if personnel.phone and anomaly["level"] in ("extreme", "severe"):
+            sms_content = f"{personnel.name}您好，您所在地区天气发生严重变化，请您做好应对措施，保障出行安全。"
+            try:
+                alert.sent_sms = await send_sms(personnel.phone, sms_content)
+            except Exception:
+                logger.warning("SMS 发送失败: %s", personnel.phone)
+
+        db.add(alert)
+        db.commit()
+        db.refresh(alert)
+
+        alert_data = {
+            "id": alert.id,
+            "personnel_id": alert.personnel_id,
+            "personnel_name": personnel.name,
+            "level": alert.level,
+            "temperature_change": alert.temperature_change,
+            "weather_change": alert.weather_change,
+            "message": alert.message,
+            "sent_sms": alert.sent_sms,
+            "created_at": alert.created_at.isoformat(),
+        }
+        await _broadcast_alert(alert_data)
+        return alert_data
+
+    finally:
+        db.close()
 
 
 def get_latest_weather(personnel_id: int) -> dict | None:

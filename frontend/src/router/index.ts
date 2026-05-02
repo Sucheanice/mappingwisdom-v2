@@ -9,6 +9,7 @@ const router = createRouter({
     { path: "/alerts", name: "alerts", component: () => import("../views/AlertView.vue") },
     { path: "/dashboard", name: "dashboard", component: () => import("../views/DashboardView.vue") },
     { path: "/windy", name: "windy", component: () => import("../views/WindyView.vue") },
+    { path: "/earthquakes", name: "earthquakes", component: () => import("../views/EarthquakeView.vue") },
   ],
 });
 

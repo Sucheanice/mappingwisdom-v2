@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.database import get_db
-from app.models import Personnel, Vehicle, WeatherAlert, LocationReport, WeatherRecord
+from app.models import Personnel, Vehicle, WeatherAlert, LocationReport, WeatherRecord, EarthquakeEvent
 from app.services.weather_record import get_last_update_time
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -77,14 +77,38 @@ def dashboard_summary(db: Session = Depends(get_db)):
 
     last_wu = get_last_update_time()
 
+    latest_eq = (
+        db.query(EarthquakeEvent)
+        .order_by(EarthquakeEvent.origin_time.desc())
+        .first()
+    )
+    latest_earthquake = None
+    if latest_eq:
+        latest_earthquake = {
+            "magnitude": latest_eq.magnitude,
+            "location": latest_eq.hypo_center,
+            "depth": latest_eq.depth,
+            "time": latest_eq.origin_time.isoformat(),
+        }
+
+    today_eq_alerts = (
+        db.query(func.count(WeatherAlert.id))
+        .filter(WeatherAlert.alert_type == "earthquake",
+                WeatherAlert.created_at >= today,
+                WeatherAlert.created_at < tomorrow)
+        .scalar()
+    ) or 0
+
     return {
         "total_personnel": total_personnel,
         "checked_in_count": checked_in_count,
         "total_vehicles": total_vehicles,
         "reporting_vehicles": reporting_vehicles,
         "today_alerts": today_alerts,
+        "today_eq_alerts": today_eq_alerts,
         "alert_by_level": alert_by_level,
         "cities_weather": cities_weather,
         "recent_alerts": recent_alerts,
         "last_weather_update": last_wu,
+        "latest_earthquake": latest_earthquake,
     }

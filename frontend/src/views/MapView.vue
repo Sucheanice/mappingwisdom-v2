@@ -10,6 +10,7 @@
         </el-button-group>
         <el-button size="default" :type="radarOn ? 'warning' : 'default'" @click="toggleRadar" :loading="radarLoading">降水雷达</el-button>
 <el-button size="default" @click="$router.push('/windy')" type="info" plain>&#x1F32C; Windy</el-button>
+<el-button size="default" @click="testEarthquake" type="danger" plain>模拟地震</el-button>
 <el-button size="default" @click="updateAllWeather" :loading="weatherUpdating">更新天气</el-button>
         <span v-if="lastWeatherUpdate" class="stats-text">上次: {{ formatUpdateTime(lastWeatherUpdate) }}</span>
         <el-tag v-if="wsConnected" type="success" effect="dark" size="small">实时连接</el-tag>
@@ -24,6 +25,11 @@
         <div class="legend-title">温度</div>
         <div class="legend-bar"></div>
         <div class="legend-labels"><span>-20°</span><span>0°</span><span>20°</span><span>40°</span></div>
+      </div>
+      <div v-if="eqAlert" class="eq-notification" @click="onEqNotifClick">
+        <span class="eq-notif-icon">&#x1F30B;</span>
+        <span class="eq-notif-text">M{{ eqAlert.magnitude.toFixed(1) }} {{ eqAlert.location }} 深度{{ eqAlert.depth }}km</span>
+        <span class="eq-notif-close" @click.stop="dismissEqAlert">&times;</span>
       </div>
       <div class="radar-bar" v-if="radarFrames.length > 0">
         <el-button size="small" circle @click="radarPlaying ? stopRadarAnim() : startRadarAnim()">
@@ -126,9 +132,12 @@ const radarOn = ref(false);
 const radarLoading = ref(false);
 const radarFrames = ref<{ path: string; time: number; type: string }[]>([]);
 const radarFrameIdx = ref(0);
+const eqAlert = ref<{ magnitude: number; location: string; depth: number; lat: number; lng: number } | null>(null);
 const radarPlaying = ref(false);
 let radarAnimTimer: ReturnType<typeof setInterval> | null = null;
 let radarInitTimer: ReturnType<typeof setTimeout> | null = null;
+let eqMarker: maplibregl.Marker | null = null;
+let eqTimer: ReturnType<typeof setTimeout> | null = null;
 const currentBasemap = ref("street");
 const zoomLevel = ref(5);
 
@@ -337,6 +346,10 @@ function connectWs() {
   ws.onmessage = (e) => {
     try {
       const data = JSON.parse(e.data);
+      if (data.type === "earthquake") {
+        showEarthquakeOnMap(data.data);
+        return;
+      }
       ElMessage.warning(`天气告警: ${data.personnel_name} - ${data.message}`);
       loadData();
     } catch { /* malformed message, ignore */ }
@@ -563,6 +576,68 @@ async function loadForecast(city: string) {
   }
 }
 
+function showEarthquakeOnMap(data: any) {
+  const mag = parseFloat(data.Magnitude);
+  const lat = parseFloat(data.Latitude);
+  const lng = parseFloat(data.Longitude);
+  const depth = parseInt(data.Depth);
+  const location = data.HypoCenter || "";
+
+  if (eqMarker) eqMarker.remove();
+  if (eqTimer) { clearTimeout(eqTimer); eqTimer = null; }
+
+  let mc = "mag-low";
+  if (mag >= 7) mc = "mag-7";
+  else if (mag >= 6) mc = "mag-6";
+  else if (mag >= 5) mc = "mag-5";
+  else if (mag >= 4) mc = "mag-4";
+
+  const el = document.createElement("div");
+  el.className = `eq-marker ${mc}`;
+  el.innerHTML = `<div class="eq-marker-dot"></div><div class="eq-marker-ring"></div><div class="eq-marker-ring eq-marker-ring2"></div>`;
+
+  eqMarker = new maplibregl.Marker({ element: el, anchor: "center" })
+    .setLngLat([lng, lat])
+    .addTo(map);
+
+  eqAlert.value = { magnitude: mag, location, depth, lat, lng };
+  ElMessage.warning(`地震预警: M${mag.toFixed(1)} ${location} (深度${depth}km)`);
+
+  eqTimer = setTimeout(() => { dismissEqAlert(); }, 20000);
+}
+
+function dismissEqAlert() {
+  if (eqMarker) { eqMarker.remove(); eqMarker = null; }
+  if (eqTimer) { clearTimeout(eqTimer); eqTimer = null; }
+  eqAlert.value = null;
+}
+
+function onEqNotifClick() {
+  if (eqAlert.value) {
+    map.flyTo({ center: [eqAlert.value.lng, eqAlert.value.lat], zoom: 8, duration: 800 });
+  }
+}
+
+async function testEarthquake() {
+  const scenarios = [
+    { Magnitude: "6.8", HypoCenter: "四川泸定", Latitude: "29.6", Longitude: "102.1", Depth: "16", EventID: "TEST001" },
+    { Magnitude: "5.2", HypoCenter: "云南大理", Latitude: "25.6", Longitude: "100.3", Depth: "10", EventID: "TEST002" },
+    { Magnitude: "4.3", HypoCenter: "甘肃兰州", Latitude: "36.1", Longitude: "103.8", Depth: "8", EventID: "TEST003" },
+    { Magnitude: "7.1", HypoCenter: "台湾花莲", Latitude: "23.9", Longitude: "121.6", Depth: "20", EventID: "TEST004" },
+    { Magnitude: "3.5", HypoCenter: "北京昌平", Latitude: "40.2", Longitude: "116.2", Depth: "5", EventID: "TEST005" },
+  ];
+  const eq = { ...scenarios[Math.floor(Math.random() * scenarios.length)] };
+  eq.EventID = "TEST_" + Date.now();
+  showEarthquakeOnMap(eq);
+  try {
+    await fetch("/api/earthquakes/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(eq),
+    });
+  } catch {}
+}
+
 watch(infoVisible, (v) => { if (!v) { lastForecastCity.value = ""; forecastData.value = []; } });
 onMounted(() => { initMap(); loadData(); connectWs(); radarInitTimer = setTimeout(toggleRadar, 1500); });
 onUnmounted(() => {
@@ -570,6 +645,8 @@ onUnmounted(() => {
   ws?.close();
   stopRadarAnim();
   if (radarInitTimer) { clearTimeout(radarInitTimer); radarInitTimer = null; }
+  if (eqMarker) { eqMarker.remove(); eqMarker = null; }
+  if (eqTimer) { clearTimeout(eqTimer); eqTimer = null; }
   map?.remove();
 });
 </script>
@@ -647,6 +724,39 @@ onUnmounted(() => {
 }
 .radar-time-label { color: rgba(255,255,255,0.5); font-size: 11px; min-width: 60px; }
 .radar-zoom-hint { color: #e6a23c; font-size: 11px; margin-left: 4px; }
+.eq-notification {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: rgba(255, 77, 79, 0.92);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(255, 77, 79, 0.4);
+  animation: eq-notif-in 0.3s ease;
+}
+.eq-notif-icon { font-size: 18px; }
+.eq-notif-text { max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eq-notif-close {
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 4px;
+  opacity: 0.7;
+}
+.eq-notif-close:hover { opacity: 1; }
+@keyframes eq-notif-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-20px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
 .weather-hero {
   display: flex; align-items: center; gap: 10px; padding: 10px 0;
   border-bottom: 1px solid #ebeef5; margin-bottom: 10px;
@@ -667,4 +777,53 @@ onUnmounted(() => {
 
 <style>
 .maplibregl-popup-content { border-radius: 8px; padding: 12px; font-size: 13px; }
+
+.eq-marker {
+  width: 40px;
+  height: 40px;
+  position: relative;
+  pointer-events: none;
+}
+.eq-marker-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  z-index: 2;
+}
+.eq-marker-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid;
+  animation: eq-pulse 2s ease-out infinite;
+}
+.eq-marker-ring2 {
+  animation-delay: 0.7s;
+  width: 26px;
+  height: 26px;
+}
+
+@keyframes eq-pulse {
+  0% { transform: translate(-50%, -50%) scale(0.4); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(2.8); opacity: 0; }
+}
+
+.eq-marker.mag-7 .eq-marker-dot { background: #8b0000; }
+.eq-marker.mag-7 .eq-marker-ring { border-color: #8b0000; }
+.eq-marker.mag-6 .eq-marker-dot { background: #f56c6c; }
+.eq-marker.mag-6 .eq-marker-ring { border-color: #f56c6c; }
+.eq-marker.mag-5 .eq-marker-dot { background: #e6a23c; }
+.eq-marker.mag-5 .eq-marker-ring { border-color: #e6a23c; }
+.eq-marker.mag-4 .eq-marker-dot { background: #409eff; }
+.eq-marker.mag-4 .eq-marker-ring { border-color: #409eff; }
+.eq-marker.mag-low .eq-marker-dot { background: #909399; }
+.eq-marker.mag-low .eq-marker-ring { border-color: #909399; }
 </style>

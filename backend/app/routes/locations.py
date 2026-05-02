@@ -5,7 +5,7 @@ from app.database import get_db
 from app.models import Personnel, LocationReport
 from app.schemas import LocationReportCreate, LocationReportResponse, ManualWeatherCheck
 from app.services.weather import geocode, get_weather
-from app.services.monitor import check_personnel_weather
+from app.services.weather_record import check_personnel_weather
 
 router = APIRouter(prefix="/locations", tags=["locations"])
 

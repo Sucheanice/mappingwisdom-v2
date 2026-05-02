@@ -1,13 +1,13 @@
 <template>
   <div class="chat-panel" :class="{ collapsed }">
     <div class="chat-header" @click="collapsed = !collapsed">
-      <span class="chat-header-title" v-show="!collapsed">AI 助手</span>
+      <span class="chat-header-title" v-show="!collapsed">AI 预警助手</span>
       <span class="chat-toggle-icon">{{ collapsed ? '▶' : '◀' }}</span>
     </div>
     <div v-show="!collapsed" class="chat-body">
       <div ref="msgListRef" class="chat-messages">
         <div v-if="messages.length === 0" class="chat-empty">
-          <p>&#x1F916; 你好！我是智能助手，可以查询人员位置、天气、告警和风险分析</p>
+          <p>&#x1F916; 你好！我是智能助手，可以查询人员位置、天气、告警和地震信息</p>
         </div>
         <div v-for="(m, i) in messages" :key="i" class="chat-msg" :class="m.role">
           <div class="msg-avatar">{{ m.role === 'user' ? '&#x1F464;' : '&#x1F916;' }}</div>
@@ -48,10 +48,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, watch } from "vue";
+import { ref, nextTick, watch, onMounted, onUnmounted } from "vue";
 
 interface ChatMessage {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   text: string;
   time: string;
 }
@@ -68,7 +68,7 @@ const INITIAL_SUGGESTIONS = [
   "人员分布统计",
   "查询最近的天气告警",
   "张伟在哪里",
-  "分析成都的风险",
+  "最近有地震吗",
 ];
 
 const FOLLOWUP_MAP: Record<string, string[]> = {
@@ -204,6 +204,37 @@ function guessFunction(question: string): string {
   return "chat";
 }
 
+let ws: WebSocket | null = null;
+
+function connectEarthquakeWS() {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${protocol}//${location.host}/ws/alerts`;
+  ws = new WebSocket(url);
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === "earthquake_chat" && data.text) {
+        messages.value.push({ role: "system", text: data.text, time: now() });
+        scrollBottom();
+      }
+    } catch {}
+  };
+  ws.onclose = () => {
+    setTimeout(connectEarthquakeWS, 5000);
+  };
+}
+
+onMounted(() => {
+  connectEarthquakeWS();
+});
+
+onUnmounted(() => {
+  if (ws) {
+    ws.onclose = null;
+    ws.close();
+  }
+});
+
 suggestions.value = INITIAL_SUGGESTIONS;
 </script>
 
@@ -266,6 +297,20 @@ suggestions.value = INITIAL_SUGGESTIONS;
   background: #f0f2f5;
   color: #333;
   border-bottom-left-radius: 4px;
+}
+.chat-msg.system {
+  justify-content: center;
+}
+.chat-msg.system .msg-text {
+  background: #fef0f0;
+  color: #c45656;
+  border-radius: 8px;
+  font-size: 12px;
+  max-width: 320px;
+  text-align: center;
+}
+.chat-msg.system .msg-avatar {
+  display: none;
 }
 .msg-time { font-size: 11px; color: #c0c4cc; margin-top: 2px; }
 .chat-msg.streaming .msg-text { background: #f5f7fa; }

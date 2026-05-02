@@ -49,16 +49,26 @@ class LocationReportResponse(LocationReportBase):
 
 class WeatherAlertResponse(BaseModel):
     id: int
-    personnel_id: int
-    location_report_id: int
+    personnel_id: int | None = None
+    personnel_name: str = ""
+    location_report_id: int | None = None
+    alert_type: str = "weather"
+    earthquake_event_id: int | None = None
     level: str
-    temperature_change: str
-    weather_change: str
+    temperature_change: str = ""
+    weather_change: str = ""
     message: str
-    sent_sms: bool
+    sent_sms: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class PaginatedAlertsResponse(BaseModel):
+    items: list[WeatherAlertResponse]
+    total: int
+    page: int
+    page_size: int
 
 
 class ManualWeatherCheck(BaseModel):
@@ -88,7 +98,9 @@ class DashboardSummary(BaseModel):
     total_vehicles: int = 0
     reporting_vehicles: int = 0
     today_alerts: int = 0
+    today_eq_alerts: int = 0
     alert_by_level: dict = {}
     cities_weather: list = []
     recent_alerts: list = []
     last_weather_update: Optional[str] = None
+    latest_earthquake: Optional[dict] = None

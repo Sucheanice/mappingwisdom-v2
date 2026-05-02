@@ -23,7 +23,8 @@ export interface LocationReport {
 }
 
 export interface WeatherAlert {
-  id: number; personnel_id: number; location_report_id: number;
+  id: number; personnel_id: number | null; personnel_name: string; location_report_id: number | null;
+  alert_type: string; earthquake_event_id: number | null;
   level: string; temperature_change: string; weather_change: string;
   message: string; sent_sms: boolean; created_at: string;
 }
@@ -42,8 +43,16 @@ export const locationApi = {
   delete: (id: number) => api.delete(`/locations/${id}`),
 };
 
+export interface PaginatedAlerts {
+  items: WeatherAlert[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 export const alertApi = {
-  list: (limit = 50) => api.get<WeatherAlert[]>("/alerts", { params: { limit } }).then((r) => r.data),
+  list: (params: { page?: number; page_size?: number } = {}) =>
+    api.get<PaginatedAlerts>("/alerts", { params }).then((r) => r.data),
 };
 
 export default api;

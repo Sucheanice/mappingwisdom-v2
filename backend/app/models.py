@@ -39,8 +39,10 @@ class WeatherAlert(Base):
     __table_args__ = (Index("ix_weather_alerts_personnel", "personnel_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    personnel_id = Column(Integer, ForeignKey("personnel.id"), nullable=False)
-    location_report_id = Column(Integer, ForeignKey("location_reports.id"), nullable=False)
+    personnel_id = Column(Integer, ForeignKey("personnel.id"), nullable=True)
+    location_report_id = Column(Integer, ForeignKey("location_reports.id"), nullable=True)
+    alert_type = Column(String(20), default="weather", comment="weather / earthquake")
+    earthquake_event_id = Column(Integer, ForeignKey("earthquake_events.id"), nullable=True)
     level = Column(String(20), nullable=False)
     temperature_change = Column(String(50), default="")
     weather_change = Column(String(100), default="")
@@ -98,3 +100,25 @@ class VehicleTrack(Base):
     recorded_at = Column(DateTime, nullable=False, default=datetime.now)
 
     vehicle = relationship("Vehicle")
+
+
+class EarthquakeEvent(Base):
+    __tablename__ = "earthquake_events"
+    __table_args__ = (
+        Index("ix_earthquake_events_time", "origin_time"),
+        Index("ix_earthquake_events_magnitude", "magnitude"),
+        {"mysql_charset": "utf8mb4"},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_id = Column(String(50), unique=True, default="")
+    origin_time = Column(DateTime, nullable=False, index=True)
+    report_time = Column(DateTime, default=None)
+    hypo_center = Column(String(200), default="")
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    magnitude = Column(Float, nullable=False)
+    depth = Column(Integer, default=0)
+    max_intensity = Column(Float, default=0.0)
+    source = Column(String(20), default="CENC")
+    created_at = Column(DateTime, default=datetime.now)

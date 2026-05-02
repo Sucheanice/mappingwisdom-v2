@@ -11,40 +11,45 @@ from openai import OpenAI
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Personnel, LocationReport, WeatherAlert
+from app.models import Personnel, LocationReport, WeatherAlert, EarthquakeEvent
 from app.services.weather import get_weather
+from app.services.ai_insights import enrich
 
 logger = logging.getLogger(__name__)
 
-ROUTER_SYSTEM_PROMPT = """你是气象安全系统的智能路由助手。分析用户意图，返回 JSON。
+ROUTER_SYSTEM_PROMPT = """你是气象安全路由助手。根据用户输入返回JSON，不输出其他文字。
 
-规则：
-1. 如果用户想查询人员位置、天气、告警等需要查询数据的问题，返回 function_call
-2. 如果用户是闲聊、打招呼、问系统功能，返回 chat
-3. 严格返回以下 JSON 格式，不要包含任何其他文字：
+分类规则：
+- 打招呼/问功能 → intent=chat, reply=简短回复
+- 查人员位置/分布/列表/统计 → intent=function_call, function=对应函数
+- 查天气/告警/预报 → intent=function_call, function=对应函数
+- 风险分析/安全评估 → intent=function_call
+- 其他无关问题 → intent=deny, reply="抱歉，我是气象安全助手，仅能回答野外作业安全相关问题。"
 
-{"intent": "function_call", "function": "函数名", "params": {"key": "value"}}
-或
-{"intent": "chat", "reply": "你的简短回复（50字以内）"}
+函数列表：
+query_personnel_locations: 查人员位置, params: {name: "姓名"(可选)}
+query_weather_current: 查天气, params: {city: "城市"}或{personnel_name: "姓名"}
+query_weather_alerts: 查告警, params: {hours: 24}
+query_personnel_list: 人员列表, params: {}
+query_location_stats: 人员分布, params: {}
+analyze_risk: 风险分析, params: {target: "城市或姓名"}
+query_earthquake_recent: 查最近地震, params: {limit: 10, min_magnitude: 2.0}
 
-可用的函数和说明：
-- query_personnel_locations: 查询人员位置。params: {name: "人员姓名"}，name可选，不传查全部。
-- query_weather_current: 查询指定城市或人员的当前天气。params: {city: "城市名"} 或 {personnel_name: "姓名"}。
-- query_weather_alerts: 查询天气告警记录。params: {hours: 24} 最近多少小时，默认24。
-- query_personnel_list: 查询所有人员列表。params: {}。
-- query_location_stats: 统计各地区人员分布。params: {}。
-- analyze_risk: 综合分析某个城市或人员的风险。params: {target: "城市或姓名"}。
-"""
+示例：
+用户:你好 → {"intent":"chat","reply":"你好，有什么可以帮你？"}
+用户:张伟在哪 → {"intent":"function_call","function":"query_personnel_locations","params":{"name":"张伟"}}
+用户:天气怎么样 → {"intent":"function_call","function":"query_weather_current","params":{}}
+用户:最近地震 → {"intent":"function_call","function":"query_earthquake_recent","params":{"limit":10}}
+用户:写代码 → {"intent":"deny","reply":"抱歉，我是气象安全助手，仅能回答野外作业安全相关问题。"}"""
 
 CHAT_SYSTEM_PROMPT = """你是气象安全智能助手，为野外作业管理人员提供服务。
 
 回答规则：
-1. 根据提供的数据回答用户问题，数据可靠
-2. 回复自然、简洁，中文回答，100字以内
-3. 如果数据不足以回答，诚实说明
-4. 涉及安全建议时要明确、可操作
+1. 系统已为你准备好分析摘要，摘要基于真实数据预计算生成，可靠可信
+2. 根据摘要内容自然组织语言回答用户，不要编造摘要中没有的数据
+3. 回复自然、简洁，中文回答，120字以内
+4. 涉及安全建议时要明确、可操作，引用摘要中的具体数据
 
-当前可用数据：
 {context}"""
 
 
@@ -260,11 +265,37 @@ async def _analyze_risk(target: str) -> dict:
         db.close()
 
 
+def _query_earthquake_recent(limit: int = 10, min_magnitude: float = 0) -> dict:
+    db: Session = SessionLocal()
+    try:
+        q = db.query(EarthquakeEvent).order_by(EarthquakeEvent.origin_time.desc())
+        if min_magnitude > 0:
+            q = q.filter(EarthquakeEvent.magnitude >= min_magnitude)
+        events = q.limit(limit).all()
+        result = [
+            {
+                "id": e.id,
+                "magnitude": e.magnitude,
+                "hypo_center": e.hypo_center,
+                "depth": e.depth,
+                "latitude": e.latitude,
+                "longitude": e.longitude,
+                "origin_time": e.origin_time.strftime("%Y-%m-%d %H:%M") if e.origin_time else "",
+            }
+            for e in events
+        ]
+        return {"earthquakes": result, "total": len(result)}
+    finally:
+        db.close()
+
+
 FUNCTION_HANDLERS = {
     "query_personnel_locations": lambda **kw: _query_personnel_locations(kw.get("name")),
     "query_weather_alerts": lambda **kw: _query_weather_alerts(int(kw.get("hours", 24))),
     "query_personnel_list": lambda **kw: _query_personnel_list(),
     "query_location_stats": lambda **kw: _query_location_stats(),
+    "query_earthquake_recent": lambda **kw: _query_earthquake_recent(
+        int(kw.get("limit", 10)), float(kw.get("min_magnitude", 0))),
 }
 
 
@@ -305,14 +336,52 @@ def _parse_llm_json(text: str) -> dict:
         return {"intent": "chat", "reply": "抱歉，处理请求时出现错误，请重试。"}
 
 
-_client: OpenAI | None = None
+def _keyword_route(user_message: str) -> dict | None:
+    """关键词预匹配 — 小模型不可靠时的兜底，直接跳过 LLM 路由"""
+    import re
+    msg = user_message.strip()
+
+    m = re.match(r"^(.{1,4})(?:现在|目前|当前)?在(?:哪|哪里|哪儿|什么地方)\??$", msg)
+    if m:
+        name = m.group(1).strip()
+        if name:
+            return {"intent": "function_call", "function": "query_personnel_locations", "params": {"name": name}}
+
+    if re.match(r".*(?:分布|统计).*", msg):
+        return {"intent": "function_call", "function": "query_location_stats", "params": {}}
+
+    if re.match(r".*(?:名单|全部人员|人员列表|所有人员).*", msg):
+        return {"intent": "function_call", "function": "query_personnel_list", "params": {}}
+
+    if re.match(r".*地震.*|.*地震了吗.*", msg):
+        return {"intent": "function_call", "function": "query_earthquake_recent", "params": {"limit": 10}}
+
+    return None
 
 
 def _get_client() -> OpenAI:
-    global _client
-    if _client is None:
-        _client = OpenAI(base_url=settings.lm_studio_base_url, api_key="lm-studio", timeout=30.0)
-    return _client
+    return OpenAI(base_url=settings.lm_studio_base_url, api_key="lm-studio", timeout=120.0)
+
+
+async def _execute_function_stream(decision: dict, user_message: str):
+    """执行函数查询，返回富化后的自然语言摘要（跳过 LLM 二次生成避免小模型幻觉）"""
+    func_name = decision.get("function", "")
+    params = decision.get("params", {})
+
+    try:
+        raw_data = await _execute_async_function(func_name, params)
+    except Exception as e:
+        logger.exception(f"Function execution failed: {func_name}")
+        yield _sse({"status": "done", "text": f"查询时出现问题: {str(e)}"})
+        return
+
+    enriched = enrich(func_name, raw_data)
+    summary = enriched.pop("summary", "")
+    if not summary:
+        summary = json.dumps(raw_data, ensure_ascii=False, indent=2)
+
+    yield _sse({"status": "streaming", "text": summary[:1200]})
+    yield _sse({"status": "done"})
 
 
 async def chat_stream(user_message: str) -> AsyncGenerator[str, None]:
@@ -320,6 +389,13 @@ async def chat_stream(user_message: str) -> AsyncGenerator[str, None]:
     model = settings.lm_studio_model
 
     yield _sse({"status": "thinking", "text": "正在分析问题..."})
+
+    decision = _keyword_route(user_message)
+    if decision:
+        yield _sse({"status": "thinking", "text": "正在查询数据..."})
+        async for evt in _execute_function_stream(decision, user_message):
+            yield evt
+        return
 
     try:
         router_resp = client.chat.completions.create(
@@ -329,7 +405,7 @@ async def chat_stream(user_message: str) -> AsyncGenerator[str, None]:
                 {"role": "user", "content": user_message},
             ],
             temperature=0.1,
-            max_tokens=800,
+            max_tokens=1500,
         )
         msg = router_resp.choices[0].message
         router_text = msg.content or getattr(msg, "reasoning_content", None) or "{}"
@@ -339,47 +415,17 @@ async def chat_stream(user_message: str) -> AsyncGenerator[str, None]:
         except Exception:
             decision = {"intent": "chat", "reply": "抱歉，处理您的请求时出现了问题，请换个方式再试一次。"}
 
+        if decision.get("intent") == "deny":
+            yield _sse({"status": "done", "text": decision.get("reply", "抱歉，我是气象安全助手，仅能回答与野外作业安全相关的问题。")})
+            return
+
         if decision.get("intent") == "chat":
             yield _sse({"status": "done", "text": decision.get("reply", "你好，有什么可以帮助你的？")})
             return
 
-        func_name = decision.get("function", "")
-        params = decision.get("params", {})
-        yield _sse({"status": "thinking", "text": f"正在查询数据..."})
-
-        try:
-            data = await _execute_async_function(func_name, params)
-        except Exception as e:
-            logger.exception(f"Function execution failed: {func_name}")
-            yield _sse({"status": "done", "text": f"查询时出现问题: {str(e)}"})
-            return
-
-        context_str = json.dumps(data, ensure_ascii=False, indent=2)
-        truncated = context_str[:3000]
-        chat_messages = [
-            {
-                "role": "system",
-                "content": CHAT_SYSTEM_PROMPT.format(context=truncated),
-            },
-            {"role": "user", "content": user_message},
-        ]
-
-        yield _sse({"status": "streaming"})
-
-        stream = client.chat.completions.create(
-            model=model,
-            messages=chat_messages,
-            temperature=0.7,
-            max_tokens=1200,
-            stream=True,
-        )
-
-        for chunk in stream:
-            delta = chunk.choices[0].delta
-            if delta.content:
-                yield _sse({"status": "streaming", "text": delta.content})
-
-        yield _sse({"status": "done"})
+        yield _sse({"status": "thinking", "text": "正在查询数据..."})
+        async for evt in _execute_function_stream(decision, user_message):
+            yield evt
 
     except Exception as e:
         logger.exception("AI chat error")

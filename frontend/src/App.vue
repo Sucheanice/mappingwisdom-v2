@@ -10,6 +10,7 @@
           mode="horizontal"
           :default-active="route.path"
           router
+          :ellipsis="false"
           class="header-menu"
           @select="handleSelect"
         >
@@ -20,13 +21,16 @@
             <span>&#x1F465;</span> 人员管理
           </el-menu-item>
           <el-menu-item index="/alerts">
-            <span>&#x26A0;</span> 告警记录
+            <span>&#x26A0;</span> 预警记录
           </el-menu-item>
           <el-menu-item index="/dashboard">
             <span>&#x1F4CA;</span> 仪表盘
           </el-menu-item>
           <el-menu-item index="/windy">
             <span>&#x1F32C;</span> Windy
+          </el-menu-item>
+          <el-menu-item index="/earthquakes">
+            <span>&#x1F30B;</span> 地震监测
           </el-menu-item>
         </el-menu>
       </el-header>
@@ -80,5 +84,5 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
   color: #409eff !important;
   border-bottom-color: #409eff !important;
 }
-.app-main { padding: 0; height: calc(100vh - 60px); overflow: hidden; }
+.app-main { padding: 0; height: calc(100vh - 60px); overflow: auto; }
 </style>

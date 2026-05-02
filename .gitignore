@@ -24,3 +24,5 @@ Thumbs.db
 # Logs
 *.log
 mappingwisdom.db
+*.xls
+*.xlsx
