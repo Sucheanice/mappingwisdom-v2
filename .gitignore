@@ -5,6 +5,7 @@ __pycache__/
 dist/
 *.egg
 .env
+.env.server
 
 # Node
 node_modules/

@@ -4,7 +4,7 @@
       <el-header class="app-header">
         <div class="header-left">
           <span class="logo-icon">&#x1F30D;</span>
-          <span class="logo-text">MappingWisdom</span>
+          <span class="logo-text">外业安全预警系统</span>
         </div>
         <el-menu
           mode="horizontal"

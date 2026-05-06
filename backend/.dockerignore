@@ -1,0 +1,7 @@
+__pycache__
+*.pyc
+.env
+*.xls
+*.xlsx
+mappingwisdom.db
+*.egg-info

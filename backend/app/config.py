@@ -18,8 +18,8 @@ class Settings(BaseSettings):
     enable_auto_monitor: bool = True
     qweather_api_host: str = ""
     qweather_api_key: str = ""
-    lm_studio_base_url: str = "http://127.0.0.1:1234/v1"
-    lm_studio_model: str = "qwen3.5-0.8b"
+    lm_studio_base_url: str = "http://10.62.111.200:1234/v1"
+    lm_studio_model: str = "qwen/qwen3.5-9b"
 
     @property
     def mysql_url(self) -> str:
