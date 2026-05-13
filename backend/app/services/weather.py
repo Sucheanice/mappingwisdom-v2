@@ -1,5 +1,6 @@
 import httpx
 import logging
+import asyncio
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -12,6 +13,28 @@ _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 _city_id_cache: dict[str, str] = {}
 _CITY_CACHE_MAX = 500
+
+# ── API Key 轮询 ─────────────────────────────────────────────────────
+_current_key_index: int = 0
+_key_lock = asyncio.Lock()
+
+
+async def _get_next_amap_key() -> str | None:
+    """获取下一个可用的高德API Key（轮询）"""
+    global _current_key_index
+    keys = settings.amap_api_key_list
+    if not keys:
+        return None
+    async with _key_lock:
+        key = keys[_current_key_index]
+        _current_key_index = (_current_key_index + 1) % len(keys)
+        return key
+
+
+def _reset_key_index():
+    """重置Key索引到第一个（可选：可根据成功率调整）"""
+    global _current_key_index
+    _current_key_index = 0
 
 
 # ── QWeather (fallback) ──────────────────────────────────────────────
@@ -119,9 +142,10 @@ async def _get_forecast_qweather(city: str) -> list[dict] | None:
 # ── Amap (primary) ───────────────────────────────────────────────────
 
 async def _get_weather_amap(city: str) -> dict | None:
-    if not settings.amap_api_key:
+    key = await _get_next_amap_key()
+    if not key:
         return None
-    params = {"key": settings.amap_api_key, "city": city, "extensions": "base"}
+    params = {"key": key, "city": city, "extensions": "base"}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.get(AMAP_WEATHER_URL, params=params)
@@ -129,7 +153,10 @@ async def _get_weather_amap(city: str) -> dict | None:
     except Exception as e:
         logger.warning("高德实时天气请求失败 (%s): %s", city, e)
         return None
-    if data.get("status") != "1" or not data.get("lives"):
+    if data.get("status") != "1":
+        logger.warning("高德实时天气失败 [%s]: %s - %s", city, data.get("infocode", "?"), data.get("info", "?"))
+        return None
+    if not data.get("lives"):
         return None
     live = data["lives"][0]
     return {
@@ -149,9 +176,10 @@ async def _get_weather_amap(city: str) -> dict | None:
 
 
 async def _get_forecast_amap(city: str) -> list[dict] | None:
-    if not settings.amap_api_key:
+    key = await _get_next_amap_key()
+    if not key:
         return None
-    params = {"key": settings.amap_api_key, "city": city, "extensions": "all"}
+    params = {"key": key, "city": city, "extensions": "all"}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.get(AMAP_WEATHER_URL, params=params)
@@ -159,7 +187,10 @@ async def _get_forecast_amap(city: str) -> list[dict] | None:
     except Exception as e:
         logger.warning("高德预报请求失败 (%s): %s", city, e)
         return None
-    if data.get("status") != "1" or not data.get("forecasts"):
+    if data.get("status") != "1":
+        logger.warning("高德预报失败 [%s]: %s - %s", city, data.get("infocode", "?"), data.get("info", "?"))
+        return None
+    if not data.get("forecasts"):
         return None
     return [
         {
@@ -186,10 +217,11 @@ async def _get_forecast_amap(city: str) -> list[dict] | None:
 # ── Geocode (Amap) ───────────────────────────────────────────────────
 
 async def reverse_geocode(lng: float, lat: float) -> str | None:
-    if not settings.amap_api_key:
+    key = await _get_next_amap_key()
+    if not key:
         return None
     params = {
-        "key": settings.amap_api_key,
+        "key": key,
         "location": f"{lng},{lat}",
         "extensions": "base",
     }
@@ -208,7 +240,10 @@ async def reverse_geocode(lng: float, lat: float) -> str | None:
 
 
 async def geocode(address: str) -> dict | None:
-    params = {"key": settings.amap_api_key, "address": address}
+    key = await _get_next_amap_key()
+    if not key:
+        return None
+    params = {"key": key, "address": address}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.get(AMAP_GEOCODE_URL, params=params)

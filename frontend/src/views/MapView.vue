@@ -9,7 +9,29 @@
           <el-button :type="currentBasemap === 'topo' ? 'primary' : 'default'" @click="switchBasemap('topo')">简图</el-button>
         </el-button-group>
         <el-button size="default" :type="radarOn ? 'warning' : 'default'" @click="toggleRadar" :loading="radarLoading">降水雷达</el-button>
-<el-button size="default" @click="$router.push('/windy')" type="info" plain>&#x1F32C; Windy</el-button>
+        <el-tooltip content="自动定时更新天气" placement="bottom">
+          <el-switch
+            v-model="autoMonitorEnabled"
+            @change="toggleAutoMonitor"
+            :loading="monitorLoading"
+            active-text="自动"
+            inactive-text="手动"
+            inline-prompt
+          />
+        </el-tooltip>
+        <el-input-number
+          v-if="!autoMonitorEnabled"
+          v-model="monitorInterval"
+          :min="60"
+          :max="3600"
+          :step="60"
+          size="small"
+          controls-position="right"
+          style="width: 110px"
+          @change="updateMonitorInterval"
+        />
+        <span v-if="!autoMonitorEnabled" class="stats-text">{{ Math.round(monitorInterval / 60) }}分钟/次</span>
+<el-button size="default" @click="$router.push('/windy')" type="info" plain>&#x1F32C; 综合气象</el-button>
 <el-button size="default" @click="testEarthquake" type="danger" plain>模拟地震</el-button>
 <el-button size="default" @click="updateAllWeather" :loading="weatherUpdating">更新天气</el-button>
         <span v-if="lastWeatherUpdate" class="stats-text">上次: {{ formatUpdateTime(lastWeatherUpdate) }}</span>
@@ -115,6 +137,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import ChatPanel from "../components/ChatPanel.vue";
 import SidePanel from "../components/SidePanel.vue";
 import { personnelApi, locationApi, type Personnel, type LocationReport } from "../api";
+import { settingsApi } from "../api";
 import { weatherEmoji } from "../utils/weather";
 import { formatTime } from "../utils/time";
 
@@ -130,10 +153,13 @@ const forecastData = ref<any[]>([]);
 const forecastLoading = ref(false);
 const radarOn = ref(false);
 const radarLoading = ref(false);
+const autoMonitorEnabled = ref(true);
+const monitorInterval = ref(600);
 const radarFrames = ref<{ path: string; time: number; type: string }[]>([]);
 const radarFrameIdx = ref(0);
 const eqAlert = ref<{ magnitude: number; location: string; depth: number; lat: number; lng: number } | null>(null);
 const radarPlaying = ref(false);
+const monitorLoading = ref(false);
 let radarAnimTimer: ReturnType<typeof setInterval> | null = null;
 let radarInitTimer: ReturnType<typeof setTimeout> | null = null;
 let eqMarker: maplibregl.Marker | null = null;
@@ -537,6 +563,38 @@ async function loadLastWeatherUpdate() {
   } catch { /* silent */ }
 }
 
+async function loadMonitorSettings() {
+  try {
+    const data = await settingsApi.getMonitor();
+    autoMonitorEnabled.value = data.enable_auto_monitor;
+    monitorInterval.value = data.weather_monitor_interval;
+  } catch { /* silent */ }
+}
+
+async function toggleAutoMonitor(val: boolean) {
+  monitorLoading.value = true;
+  try {
+    await settingsApi.updateMonitor({ enable_auto_monitor: val });
+    ElMessage.success(val ? "已开启自动监控" : "已关闭自动监控");
+  } catch {
+    autoMonitorEnabled.value = !val;
+  } finally {
+    monitorLoading.value = false;
+  }
+}
+
+async function updateMonitorInterval(val: number) {
+  monitorLoading.value = true;
+  try {
+    await settingsApi.updateMonitor({ weather_monitor_interval: val });
+    ElMessage.success(`监控间隔已更新为 ${Math.round(val / 60)} 分钟`);
+  } catch {
+    // revert on error
+  } finally {
+    monitorLoading.value = false;
+  }
+}
+
 function formatUpdateTime(ts: string): string {
   return formatTime(ts);
 }
@@ -639,7 +697,7 @@ async function testEarthquake() {
 }
 
 watch(infoVisible, (v) => { if (!v) { lastForecastCity.value = ""; forecastData.value = []; } });
-onMounted(() => { initMap(); loadData(); connectWs(); radarInitTimer = setTimeout(toggleRadar, 1500); });
+onMounted(() => { initMap(); loadData(); loadMonitorSettings(); connectWs(); radarInitTimer = setTimeout(toggleRadar, 1500); });
 onUnmounted(() => {
   wsDestroyed = true;
   ws?.close();

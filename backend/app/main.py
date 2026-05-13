@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_db
 from app.routes import personnel, locations, alerts, chat
-from app.routes import weather_route, vehicles, dashboard, earthquakes
+from app.routes import weather_route, vehicles, dashboard, earthquakes, settings
 from app.services.monitor import start_monitor, on_alert
 from app.services.earthquake_monitor import start_earthquake_monitor, set_broadcast as set_eq_broadcast
 
@@ -85,6 +85,7 @@ app.include_router(locations.router, prefix="/api")
 app.include_router(alerts.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(weather_route.router, prefix="/api")
+app.include_router(settings.router, prefix="/api")
 app.include_router(vehicles.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(earthquakes.router, prefix="/api")

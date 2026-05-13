@@ -55,4 +55,15 @@ export const alertApi = {
     api.get<PaginatedAlerts>("/alerts", { params }).then((r) => r.data),
 };
 
+export interface MonitorSettings {
+  enable_auto_monitor: boolean;
+  weather_monitor_interval: number;
+}
+
+export const settingsApi = {
+  getMonitor: () => api.get<MonitorSettings>("/settings/monitor").then((r) => r.data),
+  updateMonitor: (data: Partial<MonitorSettings>) =>
+    api.put<MonitorSettings>("/settings/monitor", data).then((r) => r.data),
+};
+
 export default api;

@@ -20,7 +20,7 @@
         <div class="stat-value">{{ stats.latest?.magnitude }}</div>
         <div class="stat-label">最新震级</div>
         <div class="stat-detail">{{ stats.latest?.location }}</div>
-        <div class="stat-time">{{ formatTime(stats.latest?.time) }}</div>
+        <div class="stat-time">{{ formatDateTime(stats.latest?.time) }}</div>
       </div>
     </div>
 
@@ -53,7 +53,7 @@
     <el-table :data="items" border stripe style="width:100%" v-loading="loading">
       <el-table-column type="index" label="序号" width="70" />
       <el-table-column prop="origin_time" label="发震时刻" width="175" sortable="custom">
-        <template #default="{ row }">{{ formatTime(row.origin_time) }}</template>
+        <template #default="{ row }">{{ formatDateTime(row.origin_time) }}</template>
       </el-table-column>
       <el-table-column prop="magnitude" label="震级" width="90" align="center" sortable="custom">
         <template #default="{ row }">
@@ -92,7 +92,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, reactive } from "vue";
 import { ElMessage } from "element-plus";
-import { formatTime } from "../utils/time";
+import { formatDateTime } from "../utils/time";
 
 interface EqItem {
   id: number;

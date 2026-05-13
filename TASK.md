@@ -46,10 +46,13 @@ frontend/         Vue3 前端
 ## 待解决
 - [ ] 小模型路由泛化差（非标准句式走 LLM 路由可能失败），缺对话历史
 - [ ] 车辆轨迹为模拟种子数据，需真实 GPS 源
-- [ ] 自动天气监控未启用（ENABLE_AUTO_MONITOR=false）
-- [ ] 无用户登录/权限系统
-- [ ] 无 Docker 部署配置
 - [ ] 云图/卫星影像数据源未接入
+
+## 已部署
+- 2026-05-13: 首次部署到服务器 `10.62.11.15:/data4/mappingwisdom_v2/`
+- 使用 `docker-compose.server.yml`，MySQL 用服务器本地（通过 host.docker.internal）
+- nginx 反向代理，对外端口 8091，后端端口 8001
+- LM Studio 配置为远程 `10.62.111.200:1234`
 
 ## 启动
 ```bash

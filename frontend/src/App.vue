@@ -17,21 +17,22 @@
           <el-menu-item index="/map">
             <span>&#x1F5FA;</span> 地图监控
           </el-menu-item>
+          <el-menu-item index="/windy">
+            <span>&#x1F32C;</span> 综合气象图
+          </el-menu-item>
           <el-menu-item index="/personnel">
             <span>&#x1F465;</span> 人员管理
           </el-menu-item>
           <el-menu-item index="/alerts">
             <span>&#x26A0;</span> 预警记录
           </el-menu-item>
-          <el-menu-item index="/dashboard">
-            <span>&#x1F4CA;</span> 仪表盘
-          </el-menu-item>
-          <el-menu-item index="/windy">
-            <span>&#x1F32C;</span> Windy
-          </el-menu-item>
           <el-menu-item index="/earthquakes">
             <span>&#x1F30B;</span> 地震监测
           </el-menu-item>
+          <el-menu-item index="/dashboard">
+            <span>&#x1F4CA;</span> 仪表盘
+          </el-menu-item>
+
         </el-menu>
       </el-header>
       <el-main class="app-main">
